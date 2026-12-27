@@ -185,14 +185,14 @@
 
 > **每次 commit 都要写详细到底做了什么。**
 
-1. 提交标题沿用现有风格：`Update to Chromium <ver>` 或 `<type>: <英文简述>`（`fix`/`feat`/`refactor`/`test`/`docs`/`chore` 等）。标题只写一句话概括，**详细内容写在 commit body（正文）里**。
+1. **标题格式**：提交标题沿用现有风格：`Update to Chromium <ver>` 或 `<type>: <英文简述>`（`fix`/`feat`/`refactor`/`test`/`docs`/`chore` 等）。标题只写一句话概括，**详细内容写在 commit body（正文）里**。
 2. **commit body 必须写清三部分，不能省略成一两句空话**：
    - **做了什么（Changes）**：逐文件/补丁列出具体改动——改了哪个补丁的哪个函数/hunk、新增了哪个文件、删除了哪个补丁、配置或 series 怎么调整、每个改动点具体怎么实现的。
    - **为什么改（Why）**：原代码/原补丁的真实缺陷或需求背景（最好带具体复现现象或触发条件）。
    - **怎么验证的（Verification）**：列出实际执行过的验证命令和真实结果（通过的项写具体输出指标），**没跑/没覆盖的项明确写「未验证」**，严禁把没跑的说成已验证或假绿。
-3. 提交前检查 `git status` 与 `git diff --cached`：不得包含 `build/`、`chromium_src/`、`chromium_download_cache/`、`__pycache__/`、`.coverage`、`.idea/`、`.omc/`、`.remember/`、大型编译产物、原始探针大 JSON 或任何凭据。
-4. `AGENTS.md` 和 `CLAUDE.md` 已纳入 git 跟踪：更新规则或补丁地图时必须同步更新它们并一起提交（`CLAUDE.md` 保持只含 `@AGENTS.md`）。
-5. **脚本化 merge/tag/push 防半途中止出脏结果**：多步合并脚本开头必须 `set -e`，且**推送前硬断言 `HEAD` 非分离、merge commit 的第二父提交等于被合并分支 SHA**（不能盲信 `MERGE_SHA=$(git rev-parse HEAD)`——merge 失败时它会返回旧 HEAD）。另外 `git merge` 自身就会创建 merge commit，提交身份必须同时传给 `git -c user.name=... -c user.email=... merge ...`（只传给后面的 `git commit` 会导致 merge 报 `Committer identity unknown` 中止）。
+3. **暂存区审查**：提交前检查 `git status` 与 `git diff --cached`：不得包含 `build/`、`chromium_src/`、`chromium_download_cache/`、`__pycache__/`、`.coverage`、`.idea/`、`.omc/`、`.remember/`、大型编译产物、原始探针大 JSON 或任何凭据。
+4. **规则文档同步**：`AGENTS.md` 和 `CLAUDE.md` 已纳入 git 跟踪：更新规则或补丁地图时必须同步更新它们并一起提交（`CLAUDE.md` 保持只含 `@AGENTS.md`）。
+5. **自检失败禁假绿与脚本防中断**：① 任何写在 commit body 里的「已验证 / 已断言通过」都必须是刚真实跑过且退出码为 0 的检查；若检查脚本报错（如 AssertionError）必须先停下查清原因，**严禁检查失败后继续 commit/push 并在正文写通过**；② 多步执行验证+提交时脚本开头必须 `set -e`，防止中间断言失败后仍继续往下 commit。③ 另注意脚本化 merge/tag/push：多步合并脚本开头必须 `set -e`，且**推送前硬断言 `HEAD` 非分离、merge commit 的第二父提交等于被合并分支 SHA**（不能盲信 `MERGE_SHA=$(git rev-parse HEAD)`——merge 失败时它会返回旧 HEAD）。另外 `git merge` 自身就会创建 merge commit，提交身份必须同时传给 `git -c user.name=... -c user.email=... merge ...`（只传给后面的 `git commit` 会导致 merge 报 `Committer identity unknown` 中止）。
 6. **推 annotated tag 与校验 ref**：`git ls-remote --tags` 会同时输出 tag 对象 SHA（无 `^{}` 行）和解包后的目标 commit SHA（`^{}` 行），**两者本来不同，不是推错**；本地核对 `git rev-parse refs/tags/<tag>` 是 tag 对象、`git rev-parse "refs/tags/<tag>^{commit}"` 才是 commit。推分支/tag 时 refspec 一律写全 `refs/heads/<b>:refs/heads/<b>`、`refs/tags/<t>:refs/tags/<t>`，避免同名歧义或误删（删除远端分支同理用 `:refs/heads/<name>` 全路径）。
 7. **本机 git 提交/推送环境注意**（2026-12 实测）：
    - Windows Schannel 直连 GitHub 常报 `schannel: ... CRYPT_E_REVOCATION_OFFLINE`，走系统代理 `127.0.0.1:7897` 又可能出现 TLS EOF。可在**单条 git 命令**上加 `-c http.sslBackend=openssl -c http.proxy=`（直连 openssl）绕过，**不要改全局 git config 或系统代理设置**。
