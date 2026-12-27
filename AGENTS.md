@@ -6,8 +6,9 @@
 
 - fork 链：上游 `adryfish/fingerprint-chromium` → 本仓 `origin` `HeWenbin-bobo/fingerprint-chromium`（GitHub fork，**不复制 tag**）。
 - **源码在 tag 里，不在 `main`**：`main` 只有 `LICENSE`、`README.md`、`README-ZH.md`、`qqgroup.png`（下载公告）。源码按版本打 tag，且延迟一版公开（150 的源码随 151 发布；`150.0.7871.186` tag 只有 README）。
-- 上游源码分支：`148.0.7778.215`（从上游 tag `148.0.7778.215` 检出的独立分支，与 `main` 无祖先关系），是最新有源码的版本，也是**未修改的原版基线分支（保持不动）**。
-- 当前修复分支：`fix/148-fp-patches`（从 `148.0.7778.215` 检出），包含 Canvas / measureText / WebGL readPixels 修复与验证工具。
+- 上游原版源码锚点：commit **`13b89eae304123f0710f2d33fd0816a2f61d7ffc`**（上游 `adryfish/fingerprint-chromium` 的 tag `148.0.7778.215` 指向它，上游 tag 永不改动）。需要纯净原版基线对照时用 `git show 13b89eae:<path>` 或 `git checkout -b orig/148.0.7778.215 13b89eae`，**不要拿本仓移动后的 tag `148.0.7778.215` 当原版**。
+- 修复分支：`fix/148-fp-patches`（最初从 `148.0.7778.215` 的 `13b89eae` 检出），包含 Canvas / measureText / WebGL readPixels 修复与 `tests/fingerprint/` 验证工具。
+- `148.0.7778.215` 分支与同名 tag（2026-12-27 用户明确要求后合并）：已将 `fix/148-fp-patches` 合回本地分支 `148.0.7778.215` 并同步移动本地同名 tag，两者**都已推送到 `origin`**（origin 上原先都没有，属纯新增）。因此本仓 `origin` 的 `refs/heads/148.0.7778.215` 与 `refs/tags/148.0.7778.215` 现在指向**修复版源码**，不再等于上游原版 tag；上游原版 tag 仍在 `adryfish` 仓库的 `13b89eae`。
 - 拉新版本源码：`git fetch --tags https://github.com/adryfish/fingerprint-chromium.git` 后 `git checkout -b <ver> <ver>`。本地分支名和 tag 名同名时 `git` 报 `refname is ambiguous`，用全名 `refs/heads/<ver>` 或给分支改名。
 - 未经用户明确要求，不向 `origin` 推 tag 或其他分支。
 
@@ -165,7 +166,8 @@
 ## Git 协作
 
 - 远程：`origin` = `HeWenbin-bobo/fingerprint-chromium`（fork）；上游 = `adryfish/fingerprint-chromium`（未配置为 remote，按需直接 URL fetch）。
-- 未经用户明确要求，不执行 `git commit`/`git tag`/`git push`。用户明确要求 push 时，**只推用户要求的分支**（如 `git push origin fix/148-fp-patches`），不要顺手推 tag、`main` 或其它分支。
+- 未经用户明确要求，不执行 `git commit`/`git tag`/`git push`。用户明确要求 push 时，**只推用户确认的 ref**（分支或 tag），不要顺手推未确认的其它分支或 tag、不动 `main`。
+- **「合并回对应的 tag」执行约定**（2026-12-27 与用户确认）：用户要求合回 tag 时，把修复分支 `--no-ff` 合并进同名版本分支（`148.0.7778.215`），并让本地同名 tag 指向该合并 commit（保持分支与同名 tag 一致），经确认后一并推 `origin`（不推上游 `adryfish`、不改上游 tag）。若本地或远端 tag 已指向别处需要覆盖：先记录旧 SHA 写进 commit body / 文档，远端覆盖 tag 必须每次单独征得用户同意（不能默认强推 tag）。
 
 ### 提交信息规则（硬性）
 

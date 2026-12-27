@@ -9,8 +9,7 @@ Usage from repo root (Windows Git Bash / Linux):
 
 Options:
   --docker IMAGE          Run the tests inside a fresh container of IMAGE.
-  --image-ref REF         Git ref for baseline (original) 012 patch (default: refs/heads/148.0.7778.215).
-  --baseline-patch FILE   Use this file as original 012 patch instead of git show.
+  --baseline-patch FILE   Override archived baseline ShuffleSubchannelColorData snapshot (.cc).
   --compiler PATH         C++ compiler inside container (default: clang++).
   --skip-baseline         Skip original-code regression checks (only test new code).
 """
@@ -199,8 +198,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=None, help="Repository root (auto-detected if omitted)")
     ap.add_argument("--docker", help="Docker image to run tests inside (e.g. fp-chromium-build:rt)")
-    ap.add_argument("--image-ref", default="refs/heads/148.0.7778.215")
-    ap.add_argument("--baseline-patch", help="Override baseline old_fn snapshot path (.cc file)")
+    ap.add_argument("--baseline-patch", help="Override archived baseline old_fn snapshot path (.cc)")
     ap.add_argument("--compiler", default="clang++")
     ap.add_argument("--skip-baseline", action="store_true", help="Skip original-code regression checks")
     args = ap.parse_args()
