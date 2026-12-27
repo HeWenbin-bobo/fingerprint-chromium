@@ -4,13 +4,20 @@
 
 ## 仓库来源与分支
 
-- fork 链：上游 `adryfish/fingerprint-chromium` → 本仓 `origin` `HeWenbin-bobo/fingerprint-chromium`（GitHub fork，**不复制 tag**）。
+- fork 链：上游 `adryfish/fingerprint-chromium` → 本仓 `origin` `HeWenbin-bobo/fingerprint-chromium`（GitHub 网页 fork **不会自动复制上游 tag**；但**本地**仓库之前 fetch 上游时已有 129~150 的历史 tag 副本）。**`origin` 远端当前只有下面两个 tag**（历史 tag 未推送，勿顺手全推）：
 - **源码在 tag 里，不在 `main`**：`main` 只有 `LICENSE`、`README.md`、`README-ZH.md`、`qqgroup.png`（下载公告）。源码按版本打 tag，且延迟一版公开（150 的源码随 151 发布；`150.0.7871.186` tag 只有 README）。
 - 上游原版源码锚点：commit **`13b89eae304123f0710f2d33fd0816a2f61d7ffc`**（上游 `adryfish/fingerprint-chromium` 的 tag `148.0.7778.215` 指向它，上游 tag 永不改动）。需要纯净原版基线对照时用 `git show 13b89eae:<path>` 或 `git switch -c orig/148.0.7778.215 13b89eae`。
 - 修复分支：`fix/148-fp-patches`（从 `13b89eae` 检出），包含 Canvas / measureText / WebGL readPixels 修复与 `tests/fingerprint/` 验证工具；已推送到 `origin/fix/148-fp-patches`。
 - 本仓 tag 约定（2026-12-27 与用户确认定稿）：
   - 纯版本号 tag `148.0.7778.215` **保持指向原版 `13b89eae`**（本仓 `origin` 已还原为该指向；`origin` 上**没有** `148.0.7778.215` 同名分支，分支列表只有 `main`、`fix/148-fp-patches`）。同名纯版本 tag 只代表该版本原始源码，**绝不移动指向新代码**。
-  - 修复版用**新 annotated tag `148.0.7778.215-1`** 发布，打在已验证的 `fix/148-fp-patches` 提交上并推送 `origin`（tag 名遵循 `chromium_version.txt-revision.txt` 约定，revision 当前为 1；发布时 tag 目标 commit 树与 `fix/148-fp-patches` 当时 HEAD 一致）。
+  - 修复版用**新 annotated tag `148.0.7778.215-1`** 发布（tag 名遵循 `chromium_version.txt-revision.txt` 约定，revision 当前为 1）。
+
+### 已发布到 `origin` 的 tag 存档（固定不变，勿移动）
+
+| tag 名 | 类型 | tag 对象 SHA | 指向的 commit SHA | 含义 |
+|---|---|---|---|---|
+| `148.0.7778.215` | 轻量（commit） | —（即 commit 本身） | `13b89eae304123f0710f2d33fd0816a2f61d7ffc` | 上游 148 原版源码，与上游同名 tag 完全一致 |
+| `148.0.7778.215-1` | annotated（tag 对象） | `6aa03e7018cabf513557e7b385564e3d7249c65e` | `c2e40396238b88c8dec3a72d94f3174861ff3255` | 首个真机编译验证修复版（补丁修复 + `tests/fingerprint/` + 规则文档） |
 - 拉新版本源码：`git fetch --tags https://github.com/adryfish/fingerprint-chromium.git` 后 `git checkout -b <ver> <ver>`。本地分支名和 tag 名同名时 `git` 报 `refname is ambiguous`，用全名 `refs/heads/<ver>` 或给分支改名。
 - 未经用户明确要求，不向 `origin` 推 tag 或其他分支。
 
@@ -186,7 +193,8 @@
 3. 提交前检查 `git status` 与 `git diff --cached`：不得包含 `build/`、`chromium_src/`、`chromium_download_cache/`、`__pycache__/`、`.coverage`、`.idea/`、`.omc/`、`.remember/`、大型编译产物、原始探针大 JSON 或任何凭据。
 4. `AGENTS.md` 和 `CLAUDE.md` 已纳入 git 跟踪：更新规则或补丁地图时必须同步更新它们并一起提交（`CLAUDE.md` 保持只含 `@AGENTS.md`）。
 5. **脚本化 merge/tag/push 防半途中止出脏结果**：多步合并脚本开头必须 `set -e`，且**推送前硬断言 `HEAD` 非分离、merge commit 的第二父提交等于被合并分支 SHA**（不能盲信 `MERGE_SHA=$(git rev-parse HEAD)`——merge 失败时它会返回旧 HEAD）。另外 `git merge` 自身就会创建 merge commit，提交身份必须同时传给 `git -c user.name=... -c user.email=... merge ...`（只传给后面的 `git commit` 会导致 merge 报 `Committer identity unknown` 中止）。
-6. **本机 git 提交/推送环境注意**（2026-12 实测）：
+6. **推 annotated tag 与校验 ref**：`git ls-remote --tags` 会同时输出 tag 对象 SHA（无 `^{}` 行）和解包后的目标 commit SHA（`^{}` 行），**两者本来不同，不是推错**；本地核对 `git rev-parse refs/tags/<tag>` 是 tag 对象、`git rev-parse "refs/tags/<tag>^{commit}"` 才是 commit。推分支/tag 时 refspec 一律写全 `refs/heads/<b>:refs/heads/<b>`、`refs/tags/<t>:refs/tags/<t>`，避免同名歧义或误删（删除远端分支同理用 `:refs/heads/<name>` 全路径）。
+7. **本机 git 提交/推送环境注意**（2026-12 实测）：
    - Windows Schannel 直连 GitHub 常报 `schannel: ... CRYPT_E_REVOCATION_OFFLINE`，走系统代理 `127.0.0.1:7897` 又可能出现 TLS EOF。可在**单条 git 命令**上加 `-c http.sslBackend=openssl -c http.proxy=`（直连 openssl）绕过，**不要改全局 git config 或系统代理设置**。
    - 本机未配置全局 `user.name`/`user.email`，提交时用 `git -c user.name="..." -c user.email="..." commit ...`（默认用仓库 owner 身份 `HeWenbin-bobo <HeWenbin-bobo@users.noreply.github.com>`，除非用户指定其它身份；不写全局配置）。
    - 系统已配 Git Credential Manager（`credential.helper` 在 `--system` 作用域）；push 时设 `GIT_TERMINAL_PROMPT=0` 避免无凭据时无限挂起交互输入。
