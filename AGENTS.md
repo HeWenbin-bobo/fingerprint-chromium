@@ -144,7 +144,7 @@
 ## 踩过的坑与约束（规则速查）
 
 1. **不要把 `main` 当源码分支**：`main` 只有 4 个文件；源码在 tag。fork 默认不带 tag。
-2. **本地分支与 tag 同名**：操作分支时用全名 `refs/heads/...`，避免 checkout 到 detached tag。
+2. **本地分支与 tag 同名**：不要写 `git checkout 148.0.7778.215`（可能切到 tag 分离头指针），**也不要写 `git checkout refs/heads/...`（Git 会把完整 ref 路径当 commit-ish 处理而进入 detached HEAD，已实测踩中）**；切分支统一用 **`git switch <分支名>`**（switch 只接受分支名）并检查 `git symbolic-ref HEAD` 非空确认在分支上。
 3. **`--fingerprint` 种子必须是纯数字**：005/021 用 `std::stoull`（非数字抛异常可能崩渲染进程），002 用 `base::StringToInt`、011 用 `base::StringToUint64`（非数字静默为 0）。字符串 id 先转数字哈希。
 4. **死开关不要写进文档当可用功能**：`--fingerprint-screen-width/height`、`--fingerprint-device-scale-factor`、`--fingerprint-location` 只声明未实现。
 5. **`--disable-spoofing=canvas` 同时控制多项 canvas 类伪装**：012（getImageData/编码）、015（measureText 含 Worker）、016（readPixels）都判断了 `canvas` token，不只是关 2D Canvas。
@@ -180,7 +180,8 @@
    - **怎么验证的（Verification）**：列出实际执行过的验证命令和真实结果（通过的项写具体输出指标），**没跑/没覆盖的项明确写「未验证」**，严禁把没跑的说成已验证或假绿。
 3. 提交前检查 `git status` 与 `git diff --cached`：不得包含 `build/`、`chromium_src/`、`chromium_download_cache/`、`__pycache__/`、`.coverage`、`.idea/`、`.omc/`、`.remember/`、大型编译产物、原始探针大 JSON 或任何凭据。
 4. `AGENTS.md` 和 `CLAUDE.md` 已纳入 git 跟踪：更新规则或补丁地图时必须同步更新它们并一起提交（`CLAUDE.md` 保持只含 `@AGENTS.md`）。
-5. **本机 git 提交/推送环境注意**（2026-12 实测）：
+5. **脚本化 merge/tag/push 防半途中止出脏结果**：多步合并脚本开头必须 `set -e`，且**推送前硬断言 `HEAD` 非分离、merge commit 的第二父提交等于被合并分支 SHA**（不能盲信 `MERGE_SHA=$(git rev-parse HEAD)`——merge 失败时它会返回旧 HEAD）。另外 `git merge` 自身就会创建 merge commit，提交身份必须同时传给 `git -c user.name=... -c user.email=... merge ...`（只传给后面的 `git commit` 会导致 merge 报 `Committer identity unknown` 中止）。
+6. **本机 git 提交/推送环境注意**（2026-12 实测）：
    - Windows Schannel 直连 GitHub 常报 `schannel: ... CRYPT_E_REVOCATION_OFFLINE`，走系统代理 `127.0.0.1:7897` 又可能出现 TLS EOF。可在**单条 git 命令**上加 `-c http.sslBackend=openssl -c http.proxy=`（直连 openssl）绕过，**不要改全局 git config 或系统代理设置**。
    - 本机未配置全局 `user.name`/`user.email`，提交时用 `git -c user.name="..." -c user.email="..." commit ...`（默认用仓库 owner 身份 `HeWenbin-bobo <HeWenbin-bobo@users.noreply.github.com>`，除非用户指定其它身份；不写全局配置）。
    - 系统已配 Git Credential Manager（`credential.helper` 在 `--system` 作用域）；push 时设 `GIT_TERMINAL_PROMPT=0` 避免无凭据时无限挂起交互输入。
