@@ -1,0 +1,204 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>fp-probe</title></head>
+<body>
+<script>
+function bufToB64(buf) {
+  const u8 = new Uint8Array(buf);
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < u8.length; i += chunk) {
+    s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+  }
+  return btoa(s);
+}
+function arrToB64(u8) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < u8.length; i += chunk) {
+    const part = u8.subarray ? u8.subarray(i, i + chunk) : u8.slice(i, i + chunk);
+    s += String.fromCharCode.apply(null, part);
+  }
+  return btoa(s);
+}
+
+function drawScene(ctx, w, h) {
+  // Non-pure-white/black background so LSB flips can always happen
+  ctx.fillStyle = 'rgb(128, 100, 180)';
+  ctx.fillRect(0, 0, w, h);
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, 'rgb(40, 200, 90)');
+  grad.addColorStop(1, 'rgb(200, 40, 60)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(4, 4, w - 8, h - 8);
+  ctx.fillStyle = 'rgba(230, 120, 40, 0.7)';
+  ctx.beginPath();
+  ctx.arc(40, 50, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgb(20, 60, 130)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(10, 110); ctx.lineTo(118, 14);
+  ctx.stroke();
+  ctx.font = '16px Arial';
+  ctx.fillStyle = 'rgb(220, 210, 40)';
+  ctx.fillText('Fingerprint 148', 8, 92);
+  // Pure white and pure black patches: must NOT be flipped by ShuffleSubchannelColorData
+  ctx.fillStyle = 'rgb(255, 255, 255)';
+  ctx.fillRect(96, 96, 8, 8);
+  ctx.fillStyle = 'rgb(0, 0, 0)';
+  ctx.fillRect(108, 96, 8, 8);
+}
+
+function diffStats(a, b, w, h) {
+  let changedPixels = 0, maxDelta = 0, alphaChanged = 0;
+  let pureWhiteChanged = 0, pureBlackChanged = 0, ra = 0, ga = 0, ba = 0;
+  const rows = new Set();
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const dr = Math.abs(a[i] - b[i]);
+      const dg = Math.abs(a[i + 1] - b[i + 1]);
+      const db = Math.abs(a[i + 2] - b[i + 2]);
+      const da = Math.abs(a[i + 3] - b[i + 3]);
+      if (dr || dg || db || da) {
+        changedPixels++;
+        rows.add(y);
+        if (dr) ra++; if (dg) ga++; if (db) ba++;
+        maxDelta = Math.max(maxDelta, dr, dg, db, da);
+        if (a[i] === 255 && a[i+1] === 255 && a[i+2] === 255) pureWhiteChanged++;
+        if (a[i] === 0 && a[i+1] === 0 && a[i+2] === 0) pureBlackChanged++;
+      }
+      if (da) alphaChanged++;
+    }
+  }
+  return { changedPixels, maxDelta, alphaChanged, pureWhiteChanged, pureBlackChanged,
+           ra, ga, ba, distinctRows: rows.size,
+           minRow: rows.size ? Math.min(...rows) : -1, maxRow: rows.size ? Math.max(...rows) : -1 };
+}
+
+async function runWorkerTests() {
+  const code = `
+    self.onmessage = async function() {
+      const out = {};
+      try {
+        const c = new OffscreenCanvas(128, 128);
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = 'rgb(128, 100, 180)'; ctx.fillRect(0, 0, 128, 128);
+        const grad = ctx.createLinearGradient(0, 0, 128, 128);
+        grad.addColorStop(0, 'rgb(40, 200, 90)'); grad.addColorStop(1, 'rgb(200, 40, 60)');
+        ctx.fillStyle = grad; ctx.fillRect(4, 4, 120, 120);
+        ctx.fillStyle = 'rgba(230, 120, 40, 0.7)';
+        ctx.beginPath(); ctx.arc(40, 50, 28, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgb(20, 60, 130)'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(10, 110); ctx.lineTo(118, 14); ctx.stroke();
+        ctx.font = '16px Arial'; ctx.fillStyle = 'rgb(220, 210, 40)'; ctx.fillText('Fingerprint 148', 8, 92);
+        ctx.fillStyle = 'rgb(255, 255, 255)'; ctx.fillRect(96, 96, 8, 8);
+        ctx.fillStyle = 'rgb(0, 0, 0)'; ctx.fillRect(108, 96, 8, 8);
+        out.gid = Array.from(ctx.getImageData(0, 0, 128, 128).data);
+        ctx.font = '20px Arial';
+        out.mw = ctx.measureText('Fingerprint Test 123 ABC abc').width;
+        const blob = await c.convertToBlob({type: 'image/png'});
+        const u8 = new Uint8Array(await blob.arrayBuffer());
+        let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768));
+        out.blobPngB64 = btoa(s);
+      } catch (e) {
+        out.error = String(e && (e.stack || e.message) || e);
+      }
+      self.postMessage(out);
+    };
+  `;
+  const blobUrl = URL.createObjectURL(new Blob([code], {type: 'application/javascript'}));
+  return await new Promise((resolve) => {
+    const w = new Worker(blobUrl);
+    const timer = setTimeout(() => resolve({error: 'worker timeout'}), 20000);
+    w.onmessage = (ev) => { clearTimeout(timer); w.terminate(); resolve(ev.data); };
+    w.onerror = (e) => { clearTimeout(timer); w.terminate(); resolve({error: String(e.message || e)}); };
+    w.postMessage('go');
+  });
+}
+
+async function main() {
+  const res = {};
+  try {
+    // 1. Canvas 2D getImageData + subrect consistency + idempotency
+    const c1 = document.createElement('canvas'); c1.width = 128; c1.height = 128;
+    const ctx1 = c1.getContext('2d', {willReadFrequently: true});
+    drawScene(ctx1, 128, 128);
+    const g1 = ctx1.getImageData(0, 0, 128, 128).data;
+    const g2 = ctx1.getImageData(0, 0, 128, 128).data; // second read: checks canvas self-pollution
+    const sub = ctx1.getImageData(32, 32, 64, 64).data;
+    let subMismatch = 0, rereadDiff = 0;
+    for (let i = 0; i < g1.length; i++) if (g1[i] !== g2[i]) rereadDiff++;
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const fi = ((y + 32) * 128 + (x + 32)) * 4, si = (y * 64 + x) * 4;
+        for (let k = 0; k < 4; k++) if (g1[fi + k] !== sub[si + k]) subMismatch++;
+      }
+    }
+    res.gidB64 = arrToB64(g1);
+    res.rereadDiff = rereadDiff;
+    res.subRectChannelMismatches = subMismatch;
+
+    // Two separate fresh canvases (determinism within page)
+    const c1b = document.createElement('canvas'); c1b.width = 128; c1b.height = 128;
+    const ctx1b = c1b.getContext('2d', {willReadFrequently: true});
+    drawScene(ctx1b, 128, 128);
+    const gb = ctx1b.getImageData(0, 0, 128, 128).data;
+    let detDiff = 0; for (let i = 0; i < g1.length; i++) if (g1[i] !== gb[i]) detDiff++;
+    res.samePageDeterminismDiff = detDiff;
+
+    // 2. toDataURL and toBlob
+    res.dataURL = c1.toDataURL('image/png');
+    const blob = await new Promise(r => c1.toBlob(r, 'image/png'));
+    res.blobSize = blob ? blob.size : -1;
+    res.blobPngB64 = blob ? bufToB64(await blob.arrayBuffer()) : null;
+
+    // 3. measureText on main thread
+    ctx1.font = '20px Arial';
+    res.measureWidths = [
+      ctx1.measureText('Fingerprint Test 123 ABC abc').width,
+      ctx1.measureText('The quick brown fox jumps over the lazy dog').width,
+      ctx1.measureText('iiiiWWWW').width,
+    ];
+
+    // 4. Worker OffscreenCanvas
+    res.worker = await runWorkerTests();
+    if (res.worker.gid) { res.worker.gidB64 = arrToB64(res.worker.gid); delete res.worker.gid; }
+
+    // 5. WebGL readPixels (RGBA + UNSIGNED_BYTE)
+    const cw = document.createElement('canvas'); cw.width = 64; cw.height = 64;
+    const gl = cw.getContext('webgl', {preserveDrawingBuffer: true, antialias: false});
+    if (gl) {
+      gl.clearColor(0.3, 0.5, 0.7, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const px = new Uint8Array(64 * 64 * 4);
+      gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      res.gl = {
+        ok: true,
+        err: gl.getError(),
+        readFmt: gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT),
+        readType: gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE),
+        vendor: (() => { const ext = gl.getExtension('WEBGL_debug_renderer_info'); return ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : 'no-ext'; })(),
+        renderer: (() => { const ext = gl.getExtension('WEBGL_debug_renderer_info'); return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'no-ext'; })(),
+        pxB64: arrToB64(px),
+      };
+    } else {
+      res.gl = {ok: false};
+    }
+
+    // 6. Environment / non-regression fields
+    res.ua = navigator.userAgent;
+    res.platform = navigator.platform;
+    res.hardwareConcurrency = navigator.hardwareConcurrency;
+    res.deviceMemory = navigator.deviceMemory;
+    res.webdriver = navigator.webdriver;
+    res.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    res.tzOffset = new Date(2026, 0, 15, 12, 0, 0).getTimezoneOffset();
+  } catch (e) {
+    res.fatalError = String(e && (e.stack || e.message) || e);
+  }
+  await fetch('/report', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(res)});
+}
+main();
+</script>
+</body></html>

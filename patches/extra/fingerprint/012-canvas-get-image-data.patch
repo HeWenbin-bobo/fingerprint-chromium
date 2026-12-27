@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index 72f238890e..0f331bf44d 100644
+index 72f238890e..00c9b9f48d 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 @@ -13,6 +13,7 @@
@@ -18,80 +18,126 @@ index 72f238890e..0f331bf44d 100644
  #include "components/viz/common/resources/shared_image_format_utils.h"
  #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
  #include "third_party/blink/public/common/metrics/document_update_reason.h"
-@@ -535,7 +537,11 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+@@ -535,8 +537,11 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
      }
 -    if (read_pixels_successful && RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled()) {
-+
+-      StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info(), sx, sy);
 +    const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
 +    if (read_pixels_successful && command_line->HasSwitch(switches::kFingerprint) &&
 +        (!command_line->HasSwitch(switches::kDisableSpoofing) ||
 +         command_line->GetSwitchValueASCII(switches::kDisableSpoofing).find("canvas") == std::string::npos)) {
-       StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info(), sx, sy);
++      StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.writable_addr(), image_data_pixmap.info(), sx, sy);
      }
    }
-@@ -1185,7 +1191,10 @@ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
-       host->GetPlainTextPainter());
  
-   // Scale text metrics if enabled
--  if (RuntimeEnabledFeatures::FingerprintingCanvasMeasureTextNoiseEnabled()) {
-+  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-+  if (command_line->HasSwitch(switches::kFingerprint) &&
-+      (!command_line->HasSwitch(switches::kDisableSpoofing) ||
-+       command_line->GetSwitchValueASCII(switches::kDisableSpoofing).find("canvas") == std::string::npos)) {
-     if (HostAsOffscreenCanvas()) {
-       if (auto* window = DynamicTo<LocalDOMWindow>(GetTopExecutionContext())) {
-         if (window->GetFrame() && window->GetFrame()->GetDocument())
 diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
-index 01593413e3..4953725b44 100644
+index 01593413e3..651fa1708d 100644
 --- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
 +++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
-@@ -32,8 +32,11 @@
+@@ -32,6 +32,12 @@
  
  #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
  
++#include <cstdint>
++#include <limits>
++#include <vector>
 +#include "base/command_line.h"
++#include "components/ungoogled/ungoogled_switches.h"
++
  #include "base/compiler_specific.h"
  #include "base/memory/ptr_util.h"
-+#include "components/ungoogled/ungoogled_switches.h"
-+#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
  #include "third_party/blink/renderer/platform/image-encoders/image_encoder_utils.h"
- #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
- #include "third_party/blink/renderer/platform/wtf/text/base64.h"
-@@ -131,6 +134,13 @@ base::span<const uint8_t> ImageDataBuffer::PixelData() const {
+@@ -128,17 +134,48 @@ base::span<const uint8_t> ImageDataBuffer::PixelData() const {
+   return gfx::SkPixmapToSpan(pixmap_);
+ }
+ 
++namespace {
++bool EncodeWithCanvasFingerprintNoise(const SkPixmap& source,
++                                      const ImageEncodingMimeType mime_type,
++                                      const double& quality,
++                                      Vector<unsigned char>* out) {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint) ||
++      (command_line->HasSwitch(switches::kDisableSpoofing) &&
++       command_line->GetSwitchValueASCII(switches::kDisableSpoofing).find("canvas") != std::string::npos)) {
++    return ImageEncoder::Encode(out, source, mime_type, quality);
++  }
++  // 在独立 RGBA_8888 副本上加噪后编码，绝不修改原画布像素；坐标偏移为 0，
++  // 与整幅 getImageData 的全局坐标一致。
++  SkImageInfo rgba_info = SkImageInfo::Make(source.width(), source.height(),
++                                           kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
++  const size_t row_bytes = rgba_info.minRowBytes();
++  const size_t byte_size = rgba_info.computeByteSize(row_bytes);
++  if (byte_size == 0 || SkImageInfo::ByteSizeOverflowed(byte_size) ||
++      byte_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
++    return ImageEncoder::Encode(out, source, mime_type, quality);
++  }
++  std::vector<uint8_t> buffer(byte_size);
++  if (!source.readPixels(rgba_info, buffer.data(), row_bytes, 0, 0)) {
++    return ImageEncoder::Encode(out, source, mime_type, quality);
++  }
++  SkPixmap rgba_pixmap(rgba_info, buffer.data(), row_bytes);
++  StaticBitmapImage::ShuffleSubchannelColorData(buffer.data(), rgba_info, 0, 0);
++  return ImageEncoder::Encode(out, rgba_pixmap, mime_type, quality);
++}
++}  // namespace
++
  bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,
                                    const double& quality,
                                    Vector<unsigned char>* encoded_image) const {
-+  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-+  if (command_line->HasSwitch(switches::kFingerprint) &&
-+      (!command_line->HasSwitch(switches::kDisableSpoofing) ||
-+       command_line->GetSwitchValueASCII(switches::kDisableSpoofing).find("canvas") == std::string::npos)) {
-+    // shuffle subchannel color data within the pixmap
-+    StaticBitmapImage::ShuffleSubchannelColorData(pixmap_.writable_addr(), pixmap_.info(), 0, 0);
-+  }
-   return ImageEncoder::Encode(encoded_image, pixmap_, mime_type, quality);
+-  return ImageEncoder::Encode(encoded_image, pixmap_, mime_type, quality);
++  return EncodeWithCanvasFingerprintNoise(pixmap_, mime_type, quality, encoded_image);
  }
  
+ String ImageDataBuffer::ToDataURL(const ImageEncodingMimeType mime_type,
+                                   const double& quality) const {
+   DCHECK(is_valid_);
+   Vector<unsigned char> result;
+-  if (!ImageEncoder::Encode(&result, pixmap_, mime_type, quality)) {
++  if (!EncodeWithCanvasFingerprintNoise(pixmap_, mime_type, quality, &result)) {
+     return "data:,";
+   }
+   return StrCat({"data:", ImageEncoderUtils::MimeTypeName(mime_type),
 diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
-index db103dba87..b856820612 100644
 --- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 @@ -4,9 +4,13 @@
  
  #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
  
-+#include <unordered_set>
-+#include <vector>
+-#include "base/rand_util.h"
++#include <cstdint>
++#include <string>
++
 +#include "base/command_line.h"
- #include "base/rand_util.h"
  #include "base/logging.h"
  #include "base/numerics/checked_math.h"
 +#include "components/ungoogled/ungoogled_switches.h"
  #include "gpu/command_buffer/client/gles2_interface.h"
  #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
  #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
-@@ -131,15 +135,12 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+@@ -118,154 +122,68 @@
+                         ToSkiaRectConstraint(draw_options.clamping_mode));
+ }
+ 
+-// set the component to maximum-delta if it is >= maximum, or add to existing color component (color + delta)
+-#define shuffleComponent(color, max, delta) ( (color) >= (max) ? ((max)-(delta)) : ((color)+(delta)) )
+-
+-#define writable_addr(T, p, stride, x, y) (T*)((const char *)p + y * stride + x * sizeof(T))
+-
+ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkImageInfo& info, int srcX, int srcY) {
+-  auto w = info.width() - srcX, h = info.height() - srcY;
+-
+-  // skip tiny images; info.width()/height() can also be 0
+-  if ((w < 8) || (h < 8)) {
++  if (!addr || info.width() <= 0 || info.height() <= 0) {
++    return;
++  }
++  // 仅处理每像素 4 字节的 RGBA/BGRA，其它像素格式不改（避免字节步长误判越界）。
++  if (info.colorType() != kRGBA_8888_SkColorType &&
++      info.colorType() != kBGRA_8888_SkColorType) {
      return;
    }
  
@@ -104,18 +150,28 @@ index db103dba87..b856820612 100644
 -    pixels = 10;
 -  } else if (pixels < 2) {
 -    pixels = 2;
-+  std::string seed_str = "0";
 +  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-+  if (command_line->HasSwitch(switches::kFingerprint) &&
-+      (!command_line->HasSwitch(switches::kDisableSpoofing) ||
-+       command_line->GetSwitchValueASCII(switches::kDisableSpoofing).find("canvas") == std::string::npos)) {
-+      seed_str = command_line->GetSwitchValueASCII(switches::kFingerprint);
++  if (!command_line->HasSwitch(switches::kFingerprint)) {
++    return;
++  }
++  const std::string seed_str = command_line->GetSwitchValueASCII(switches::kFingerprint);
++  if (seed_str.empty()) {
++    return;
    }
  
-   auto colorType = info.colorType();
-@@ -147,120 +148,265 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+-  auto colorType = info.colorType();
+-  auto fRowBytes = info.minRowBytes(); // stride
++  const int width = info.width();
++  const int height = info.height();
++  const size_t row_bytes = info.minRowBytes();
++  const uint32_t red_shift = (info.colorType() == kRGBA_8888_SkColorType) ? SK_RGBA_R32_SHIFT : SK_BGRA_R32_SHIFT;
++  const uint32_t blue_shift = (info.colorType() == kRGBA_8888_SkColorType) ? SK_RGBA_B32_SHIFT : SK_BGRA_B32_SHIFT;
  
-   DLOG(INFO) << "BRM: ShuffleSubchannelColorData() w=" << w << " h=" << h << " colorType=" << colorType << " fRowBytes=" << fRowBytes;
+-  DLOG(INFO) << "BRM: ShuffleSubchannelColorData() w=" << w << " h=" << h << " colorType=" << colorType << " fRowBytes=" << fRowBytes;
++  uint32_t seed_hash = 2166136261u;
++  for (unsigned char ch : seed_str) {
++    seed_hash = (seed_hash ^ ch) * 16777619u;
++  }
  
 -  // second random number (for y/height)
 -  double shuffleY = base::RandDouble();
@@ -141,271 +197,37 @@ index db103dba87..b856820612 100644
 -         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
 -         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
 -         // alpha is left unchanged
-+  auto max_pixels = (w * h) / 128;
-+  if (max_pixels > 10) {
-+    max_pixels = 10;
-+  } else if (max_pixels < 2) {
-+    max_pixels = 2;
-+  }
- 
+-
 -         *pixel = SkColorSetARGB(a, r, g, b);
--      }
++  // 按画布全局坐标 (srcX+x, srcY+y) 做确定性哈希选点并翻转颜色最低位：
++  // - 与读取的子矩形范围无关，同一画布像素在 getImageData/toDataURL 中一致；
++  // - 均匀散布全图（约 1/256 像素），不会集中在第一行；
++  // - 只访问当前像素自身，不读邻居、不用未加括号的宏偏移，无越界风险；
++  // - 不修改 alpha 通道，纯黑/纯白像素保持原样。
++  uint8_t* base = static_cast<uint8_t*>(const_cast<void*>(addr));
++  for (int y = 0; y < height; ++y) {
++    uint8_t* row = base + static_cast<size_t>(y) * row_bytes;
++    for (int x = 0; x < width; ++x) {
++      const int gx = srcX + x;
++      const int gy = srcY + y;
++      uint32_t h = seed_hash;
++      h = (h ^ static_cast<uint32_t>(gx)) * 16777619u;
++      h = (h ^ static_cast<uint32_t>(gy)) * 16777619u;
++      if ((h & 0xFFu) != 0u) {
++        continue;
+       }
 -      break;
 -      case kGray_8_SkColorType:
 -      {
 -         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
 -         *pixel = shuffleComponent(*pixel, UINT8_MAX-1, shuffleB);
-+  int modified_pixels = 0;
-+  std::unordered_set<int> processed_rows;
-+  std::unordered_set<int> processed_cols;
-+
-+  // 扫描所有像素，找出边缘像素并直接处理
-+  for (int y = 0; y < h - 1 && modified_pixels < max_pixels; y++) {  // 排除最后一行
-+    if (processed_rows.count(y)) continue;  // 跳过已处理的行
-+    for (int x = 0; x < w - 1 && modified_pixels < max_pixels; x++) {  // 排除最后一列
-+      if (processed_cols.count(x)) continue;  // 跳过已处理的列
-+      bool isEdge = false;
-+      bool isValidColor = false;
-+
-+      // 检查当前像素是否为边缘像素，并且不是纯黑或纯白
-+      switch (colorType) {
-+        case kRGBA_8888_SkColorType:
-+        {
-+          auto *current = writable_addr(uint32_t, addr, fRowBytes, x, y);
-+          auto *right = writable_addr(uint32_t, addr, fRowBytes, x + 1, y);
-+          auto *bottom = writable_addr(uint32_t, addr, fRowBytes, x, y + 1);
-+
-+          auto r = SkGetPackedR32(*current);
-+          auto g = SkGetPackedG32(*current);
-+          auto b = SkGetPackedB32(*current);
-+
-+          // 检查是否不是纯黑或纯白
-+          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
-+
-+          // 检查是否为边缘（与右侧或下侧像素不同）
-+          if (isValidColor) {
-+            isEdge = (*current != *right) || (*current != *bottom);
-+          }
-+
-+          if (isEdge && isValidColor) {
-+            // 直接处理这个像素
-+            std::string pixel_key_base = seed_str + "_x" + std::to_string(x) + "_y" + std::to_string(y);
-+            std::string pixel_key_r = pixel_key_base + "_r";
-+            std::string pixel_key_g = pixel_key_base + "_g";
-+            std::string pixel_key_b = pixel_key_base + "_b";
-+
-+            uint8_t shuffleR = std::hash<std::string>{}(pixel_key_r) & 1;
-+            uint8_t shuffleG = std::hash<std::string>{}(pixel_key_g) & 1;
-+            uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
-+
-+            auto a = SkGetPackedA32(*current);
-+            r = (r & ~0x1) | shuffleR;
-+            g = (g & ~0x1) | shuffleG;
-+            b = (b & ~0x1) | shuffleB;
-+
-+            *current = (a << SK_A32_SHIFT) | (r << SK_R32_SHIFT) |
-+                      (g << SK_G32_SHIFT) | (b << SK_B32_SHIFT);
-+            modified_pixels++;
-+            processed_rows.insert(y);
-+            processed_cols.insert(x);
-+          }
-+        }
-+        break;
-+
-+        case kBGRA_8888_SkColorType:
-+        {
-+          auto *current = writable_addr(uint32_t, addr, fRowBytes, x, y);
-+          auto *right = writable_addr(uint32_t, addr, fRowBytes, x + 1, y);
-+          auto *bottom = writable_addr(uint32_t, addr, fRowBytes, x, y + 1);
-+
-+          auto b = SkGetPackedR32(*current);
-+          auto g = SkGetPackedG32(*current);
-+          auto r = SkGetPackedB32(*current);
-+
-+          // 检查是否不是纯黑或纯白
-+          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
-+
-+          // 检查是否为边缘（与右侧或下侧像素不同）
-+          if (isValidColor) {
-+            isEdge = (*current != *right) || (*current != *bottom);
-+          }
-+
-+          if (isEdge && isValidColor) {
-+            // 直接处理这个像素
-+            std::string pixel_key_base = seed_str + "_x" + std::to_string(x) + "_y" + std::to_string(y);
-+            std::string pixel_key_r = pixel_key_base + "_r";
-+            std::string pixel_key_g = pixel_key_base + "_g";
-+            std::string pixel_key_b = pixel_key_base + "_b";
-+
-+            uint8_t shuffleR = std::hash<std::string>{}(pixel_key_r) & 1;
-+            uint8_t shuffleG = std::hash<std::string>{}(pixel_key_g) & 1;
-+            uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
-+
-+            auto a = SkGetPackedA32(*current);
-+            r = (r & ~0x1) | shuffleR;
-+            g = (g & ~0x1) | shuffleG;
-+            b = (b & ~0x1) | shuffleB;
-+
-+            *current = (a << SK_BGRA_A32_SHIFT) | (r << SK_BGRA_R32_SHIFT) |
-+                      (g << SK_BGRA_G32_SHIFT) | (b << SK_BGRA_B32_SHIFT);
-+            modified_pixels++;
-+            processed_rows.insert(y);
-+            processed_cols.insert(x);
-+          }
-+        }
-+        break;
-+
-+        case kGray_8_SkColorType:
-+        {
-+          auto *current = writable_addr(uint8_t, addr, fRowBytes, x, y);
-+          auto *right = writable_addr(uint8_t, addr, fRowBytes, x + 1, y);
-+          auto *bottom = writable_addr(uint8_t, addr, fRowBytes, x, y + 1);
-+
-+          isValidColor = (*current != 0 && *current != 255);
-+          if (isValidColor) {
-+            isEdge = (*current != *right) || (*current != *bottom);
-+          }
-+
-+          if (isEdge && isValidColor) {
-+            // 直接处理这个像素
-+            std::string pixel_key_base = seed_str + "_x" + std::to_string(x) + "_y" + std::to_string(y);
-+            std::string pixel_key_b = pixel_key_base + "_b";
-+            uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
-+            *current = (*current & ~0x1) | shuffleB;
-+            modified_pixels++;
-+            processed_rows.insert(y);
-+            processed_cols.insert(x);
-+          }
-+        }
-+        break;
-+
-+        case kRGB_565_SkColorType:
-+        {
-+          auto *current = writable_addr(uint16_t, addr, fRowBytes, x, y);
-+          auto *right = writable_addr(uint16_t, addr, fRowBytes, x + 1, y);
-+          auto *bottom = writable_addr(uint16_t, addr, fRowBytes, x, y + 1);
-+
-+          unsigned r = SkPacked16ToR32(*current);
-+          unsigned g = SkPacked16ToG32(*current);
-+          unsigned b = SkPacked16ToB32(*current);
-+
-+          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 31 && g == 63 && b == 31));
-+          if (isValidColor) {
-+            isEdge = (*current != *right) || (*current != *bottom);
-+          }
-+
-+          if (isEdge && isValidColor) {
-+            // 直接处理这个像素
-+            std::string pixel_key_base = seed_str + "_x" + std::to_string(x) + "_y" + std::to_string(y);
-+            std::string pixel_key_r = pixel_key_base + "_r";
-+            std::string pixel_key_g = pixel_key_base + "_g";
-+            std::string pixel_key_b = pixel_key_base + "_b";
-+
-+            uint8_t shuffleR = std::hash<std::string>{}(pixel_key_r) & 1;
-+            uint8_t shuffleG = std::hash<std::string>{}(pixel_key_g) & 1;
-+            uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
-+
-+            r = (r & ~0x1) | (shuffleR & 0x1);
-+            g = (g & ~0x1) | (shuffleG & 0x1);
-+            b = (b & ~0x1) | (shuffleB & 0x1);
-+
-+            unsigned r16 = (r & SK_R16_MASK) << SK_R16_SHIFT;
-+            unsigned g16 = (g & SK_G16_MASK) << SK_G16_SHIFT;
-+            unsigned b16 = (b & SK_B16_MASK) << SK_B16_SHIFT;
-+
-+            *current = r16 | g16 | b16;
-+            modified_pixels++;
-+            processed_rows.insert(y);
-+            processed_cols.insert(x);
-+          }
-+        }
-+        break;
-+
-+        case kARGB_4444_SkColorType:
-+        {
-+          auto *current = writable_addr(uint16_t, addr, fRowBytes, x, y);
-+          auto *right = writable_addr(uint16_t, addr, fRowBytes, x + 1, y);
-+          auto *bottom = writable_addr(uint16_t, addr, fRowBytes, x, y + 1);
-+
-+          auto r = SkGetPackedR4444(*current);
-+          auto g = SkGetPackedG4444(*current);
-+          auto b = SkGetPackedB4444(*current);
-+
-+          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 15 && g == 15 && b == 15));
-+          if (isValidColor) {
-+            isEdge = (*current != *right) || (*current != *bottom);
-+          }
-+
-+          if (isEdge && isValidColor) {
-+            // 直接处理这个像素
-+            std::string pixel_key_base = seed_str + "_x" + std::to_string(x) + "_y" + std::to_string(y);
-+            std::string pixel_key_r = pixel_key_base + "_r";
-+            std::string pixel_key_g = pixel_key_base + "_g";
-+            std::string pixel_key_b = pixel_key_base + "_b";
-+
-+            uint8_t shuffleR = std::hash<std::string>{}(pixel_key_r) & 1;
-+            uint8_t shuffleG = std::hash<std::string>{}(pixel_key_g) & 1;
-+            uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
-+
-+            auto a = SkGetPackedA4444(*current);
-+            r = (r & ~0x1) | (shuffleR & 0x1);
-+            g = (g & ~0x1) | (shuffleG & 0x1);
-+            b = (b & ~0x1) | (shuffleB & 0x1);
-+
-+            unsigned a4 = (a & 0xF) << SK_A4444_SHIFT;
-+            unsigned r4 = (r & 0xF) << SK_R4444_SHIFT;
-+            unsigned g4 = (g & 0xF) << SK_G4444_SHIFT;
-+            unsigned b4 = (b & 0xF) << SK_B4444_SHIFT;
-+
-+            *current = r4 | b4 | g4 | a4;
-+            modified_pixels++;
-+            processed_rows.insert(y);
-+            processed_cols.insert(x);
-+          }
-+        }
-+        break;
-+
-+        case kAlpha_8_SkColorType:
-+        {
-+          auto *current = writable_addr(uint8_t, addr, fRowBytes, x, y);
-+          auto *right = writable_addr(uint8_t, addr, fRowBytes, x + 1, y);
-+          auto *bottom = writable_addr(uint8_t, addr, fRowBytes, x, y + 1);
-+
-+          auto r = SkColorGetR(*current);
-+          auto g = SkColorGetG(*current);
-+          auto b = SkColorGetB(*current);
-+
-+          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
-+          if (isValidColor) {
-+            isEdge = (*current != *right) || (*current != *bottom);
-+          }
-+
-+          if (isEdge && isValidColor) {
-+            // 直接处理这个像素
-+            std::string pixel_key_base = seed_str + "_x" + std::to_string(x) + "_y" + std::to_string(y);
-+            std::string pixel_key_r = pixel_key_base + "_r";
-+            std::string pixel_key_g = pixel_key_base + "_g";
-+            std::string pixel_key_b = pixel_key_base + "_b";
-+
-+            uint8_t shuffleR = std::hash<std::string>{}(pixel_key_r) & 1;
-+            uint8_t shuffleG = std::hash<std::string>{}(pixel_key_g) & 1;
-+            uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
-+
-+            auto a = SkColorGetA(*current);
-+            r = (r & ~0x1) | shuffleR;
-+            g = (g & ~0x1) | shuffleG;
-+            b = (b & ~0x1) | shuffleB;
-+
-+            *current = SkColorSetARGB(a, r, g, b);
-+            modified_pixels++;
-+            processed_rows.insert(y);
-+            processed_cols.insert(x);
-+          }
-+        }
-+        break;
-+
-+        default:
-+          break;
++      uint32_t* pixel = reinterpret_cast<uint32_t*>(row + static_cast<size_t>(x) * 4);
++      const uint32_t value = *pixel;
++      uint32_t r = (value >> red_shift) & 0xFFu;
++      uint32_t g = (value >> 8) & 0xFFu;
++      uint32_t b = (value >> blue_shift) & 0xFFu;
++      if ((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255)) {
++        continue;
        }
 -      break;
 -      case kRGB_565_SkColorType:
@@ -488,6 +310,16 @@ index db103dba87..b856820612 100644
 -       currentH = h;
 -    } else {
 -       currentH = y;
++      h = (h ^ (static_cast<uint32_t>(gx) << 16)) * 16777619u;
++      r = (r & ~1u) | ((h >> 0) & 1u);
++      g = (g & ~1u) | ((h >> 8) & 1u);
++      b = (b & ~1u) | ((h >> 16) & 1u);
++      *pixel = (value & 0xFF000000u) | (r << red_shift) | (g << 8) | (b << blue_shift);
      }
    }
  }
+ 
+-#undef writable_addr
+-#undef shuffleComponent
+-
+ }  // namespace blink

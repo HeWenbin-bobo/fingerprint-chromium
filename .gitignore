@@ -11,3 +11,12 @@ __pycache__/
 
 # Ignore optional build / cache directory
 /build
+
+# Optional Chromium source / download directories (local builds)
+/chromium_src
+/chromium_download_cache
+
+# Local IDE and AI agent state (never commit)
+/.idea/
+/.omc/
+.remember/

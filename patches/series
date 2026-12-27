@@ -120,10 +120,10 @@ extra/fingerprint/009-webdriver.patch
 extra/fingerprint/010-headless.patch
 extra/fingerprint/011-gpu-info.patch
 extra/fingerprint/012-canvas-get-image-data.patch
-extra/fingerprint/013-canvas-toDataURL.patch
 extra/fingerprint/014-client-rects.patch
 extra/fingerprint/015-canvas-measure-text.patch
 extra/fingerprint/016-webgl-readPixels.patch
+extra/fingerprint/017-canvas-toblob.patch
 extra/fingerprint/018-timezone.patch
 extra/fingerprint/020-webgl-getparameter-timing.patch
 extra/fingerprint/021-device-memory-cap.patch
